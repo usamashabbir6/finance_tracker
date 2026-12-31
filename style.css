@@ -79,6 +79,7 @@ main > * { margin-bottom: 12px; }
 .amount.invalid { border-color: var(--red); }
 .amount.big { width: 100%; font-size: 28px; min-height: 60px; }
 .text { width: 100%; }
+.text.time { width: 136px; flex: none; text-align: center; font-weight: 600; }
 
 .note { font-size: 14px; color: var(--sub); margin: 4px; }
 .note.in { margin: 6px 0 10px; }

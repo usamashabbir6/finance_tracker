@@ -142,6 +142,8 @@ export function createSync({ store, config, fetch = (...a) => globalThis.fetch(.
     /** Call after each local change; waits for a short pause in typing. */
     soon() { if (!session) return; clearTimeout(timer); tell('busy'); timer = setTimeout(sync, 1500); },
     sync,
+    /** Proves to the reminder script who is asking. */
+    async idToken() { if (!session) throw new CloudError('Turn on cloud saving first.', 'signin'); return token(); },
     signIn: (email, password, mayReplace) => begin('signInWithPassword', email, password, mayReplace),
     signUp: (email, password, mayReplace) => begin('signUp', email, password, mayReplace),
     resetPassword: (email) => call(`${AUTH}sendOobCode?key=${config.apiKey}`, { requestType: 'PASSWORD_RESET', email }),

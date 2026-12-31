@@ -1,7 +1,8 @@
 import * as L from './logic.js';
 import { openStore, changesBetween } from './db.js';
 import { createSync } from './sync.js';
-import { FIREBASE } from './config.js';
+import { createReminder } from './reminder.js';
+import { FIREBASE, REMINDER } from './config.js';
 
 const DB = openStore('pkr-finance-tracker');
 
@@ -89,6 +90,7 @@ document.addEventListener('focusout', () => setTimeout(redrawWhenFree, 0));
 const cloud = createSync({ store: DB, config: FIREBASE,
   onData: async () => { await reload(); channel?.postMessage('changed'); },
   onState: () => { showSaved(); refresh(); } });
+const reminder = createReminder({ store: DB, config: REMINDER, getToken: () => cloud.idToken() });
 async function persist(promise) {
   pending++; showSaved();
   edits++;
@@ -368,7 +370,7 @@ function settingsView() {
     !standalone && card('Put the app on your phone', installEvent
       ? h('button', { class: 'btn wide', onclick: async () => { installEvent.prompt(); await installEvent.userChoice; installEvent = null; render(); } }, 'Install app')
       : h('p', { class: 'note in' }, ios ? 'In Safari, tap the Share button, then “Add to Home Screen”. Do this before you enter data: the Home Screen app keeps its own separate records.' : 'In Chrome, tap the ⋮ menu, then “Add to Home screen” or “Install app”.')),
-    cloudCard(),
+    cloudCard(), reminderCard(ios, standalone),
     card('Backup', h('p', { class: 'note in' }, cloud.state().user ? 'Your records are also in the cloud. A backup file is an extra copy, useful if you delete something by mistake.' : 'Your records are kept only on this device. If you lose the phone or clear the browser’s data, they are gone unless you have a backup. Turn on cloud saving above, or save a backup every week.'),
       liveText(() => (st().lastBackup ? `Last backup: ${shortDate(st().lastBackup)} ${st().lastBackup.slice(0, 4)}` : 'Last backup: never'), 'hint', 'p'),
       h('button', { class: 'btn wide', onclick: backup }, 'Save a backup'),
@@ -382,6 +384,27 @@ function settingsView() {
     card('Savings: monthly target', FUNDS.map((f) => field(nameOf(f), st().targets[f.id], group('targets', f.id)))),
     card('Rename savings funds', FUNDS.map(nameField)),
   ];
+}
+
+function reminderCard(ios, standalone) {
+  const note = (t) => h('p', { class: 'note in' }, t), title = 'Daily reminder', can = reminder.support(ios, standalone);
+  if (can === 'install') return card(title, note('To get reminders on iPhone, add this app to your Home Screen, open it from there, and come back to this page.'));
+  if (can === 'no') return card(title, note('This browser cannot show notifications. On iPhone you need iOS 16.4 or newer.'));
+  if (!cloud.state().user) return card(title, note('Turn on cloud saving first. Then you can choose a time to be reminded every day.'));
+  const on = reminder.state(), msg = h('p', { class: 'hint', role: 'status' }, on ? 'On. It may arrive a few minutes after this time.' : 'Get a notification every day to add your spending.');
+  const time = h('input', { class: 'text time', type: 'time', value: on?.time || '21:00', required: true, 'aria-label': 'Reminder time' });
+  const attempt = async (job, done) => {
+    const all = box.querySelectorAll('button, input');
+    all.forEach((b) => { b.disabled = true; }); msg.textContent = 'Please wait…';
+    try { await job(); if (tab === 'settings') { const y = scrollY; render(); scrollTo(0, y); } toast(done); }
+    catch (e) { console.error(e); msg.textContent = e.message; all.forEach((b) => { b.disabled = false; }); }
+  };
+  const save = () => { if (!time.value) { msg.textContent = 'Choose a time first'; return; } attempt(() => (on ? reminder.setTime(time.value) : reminder.turnOn(time.value)), `Reminder set for ${time.value}`); };
+  const box = card(title, h('label', { class: 'field' }, h('span', {}, 'Remind me every day at'), time), msg,
+    h('button', { class: 'btn wide', onclick: save }, on ? 'Save new time' : 'Turn on reminder'),
+    on && h('button', { class: 'btn soft wide', onclick: () => attempt(() => reminder.test(), 'Sent. It should appear in a few seconds.') }, 'Send a test notification'),
+    on && h('button', { class: 'btn soft wide', onclick: () => attempt(() => reminder.turnOff(), 'Reminder turned off') }, 'Turn off'));
+  return box;
 }
 
 function cloudCard() {
@@ -459,7 +482,7 @@ async function start() {
   document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
   $('#gear').addEventListener('click', () => go('settings'));
   render();
-  cloud.start().then(() => { if (tab === 'day' || tab === 'settings') { redraw = true; redrawWhenFree(); } });
+  cloud.start().then(() => { reminder.start().catch((e) => console.error(e)).then(() => { if (tab === 'settings') { redraw = true; redrawWhenFree(); } }); if (tab === 'day' || tab === 'settings') { redraw = true; redrawWhenFree(); } });
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch((e) => console.error(e));
 }
