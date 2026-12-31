@@ -1,8 +1,8 @@
 // Keeps a copy of the app on the phone so it opens without internet.
 // Change VERSION whenever any app file changes, or phones will keep the old copy.
 const PREFIX = 'pkr-finance-tracker-';
-const VERSION = '2';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'db.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const VERSION = '3';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'db.js', 'sync.js', 'config.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(PREFIX + VERSION)

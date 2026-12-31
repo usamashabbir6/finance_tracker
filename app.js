@@ -1,5 +1,9 @@
 import * as L from './logic.js';
-import * as DB from './db.js';
+import { openStore, changesBetween } from './db.js';
+import { createSync } from './sync.js';
+import { FIREBASE } from './config.js';
+
+const DB = openStore('pkr-finance-tracker');
 
 const { CATEGORIES, FUNDS, INCOME_FIELDS, MONTHS, WEEKDAYS, money, formatNumber } = L;
 let data;
@@ -60,12 +64,32 @@ let pending = 0, failed = false;
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('pkr-finance-tracker') : null;
 function showSaved() {
   const s = $('#saved');
-  s.textContent = failed ? 'Not saved' : pending ? 'Saving…' : 'Saved';
-  s.className = failed ? 'fail' : pending ? 'busy' : 'done';
+  const c = cloud.state();
+  const [text, cls] = failed ? ['Not saved', 'fail'] : pending ? ['Saving…', 'busy']
+    : { busy: ['Saving to cloud…', 'busy'], done: ['Saved to cloud', 'done'], error: ['Cloud problem', 'fail'], signin: ['Sign in again', 'fail'] }[c.status] || ['Saved on phone', 'done'];
+  s.textContent = text; s.className = cls;
 }
+
+/* ---------- cloud ---------- */
+let edits = 0, redraw = false;
+/** Loads the newest records after another phone or tab changed them, without disturbing typing. */
+async function reload() {
+  let seen, fresh;
+  do { seen = edits; fresh = await DB.loadAll(); } while (seen !== edits);
+  data = fresh; refresh(); redraw = true; redrawWhenFree();
+}
+function redrawWhenFree() {
+  if (!redraw || $('#sheet').open || document.activeElement?.matches('#view input')) return;
+  redraw = false; const y = scrollY; render(); scrollTo(0, y);
+}
+document.addEventListener('focusout', () => setTimeout(redrawWhenFree, 0));
+const cloud = createSync({ store: DB, config: FIREBASE,
+  onData: async () => { await reload(); channel?.postMessage('changed'); },
+  onState: () => { showSaved(); refresh(); } });
 async function persist(promise) {
   pending++; showSaved();
-  try { await promise; failed = false; channel?.postMessage('changed'); return true; }
+  edits++;
+  try { await promise; failed = false; channel?.postMessage('changed'); cloud.soon(); return true; }
   catch (e) { failed = true; console.error(e); toast('This change could not be saved. Check that your phone has free space, then type it again.', true); return false; }
   finally { pending--; showSaved(); }
 }
@@ -78,15 +102,15 @@ function setDay(d, cat, value) {
   const rec = data.days.get(d) || { d, a: {} };
   const a = { ...rec.a }; if (value > 0) a[cat] = value; else delete a[cat];
   const next = { d, a }; data.days.set(d, next);
-  persist(DB.save('days', next)); refresh();
+  persist(DB.save('d_' + d, { [cat]: value > 0 ? value : null })); refresh();
 }
 function setMonth(key, field, value) {
   const next = { ...(data.months.get(key) || {}), m: key }; if (value > 0) next[field] = value; else delete next[field];
-  data.months.set(key, next); persist(DB.save('months', next)); refresh();
+  data.months.set(key, next); persist(DB.save('m_' + key, { [field]: value > 0 ? value : null })); refresh();
 }
 function setSetting(change) {
-  data.settings = { ...data.settings, ...change };
-  const p = persist(DB.save('settings', data.settings)); refresh(); return p;
+  const next = { ...data.settings, ...change }, changes = changesBetween('s', data.settings, next);
+  data.settings = next; persist(DB.save('s_main', changes)); refresh();
 }
 
 /* ---------- amount box: saves on every keystroke ---------- */
@@ -206,6 +230,7 @@ function dayView() {
       liveText(() => (data.settings.highDay > 0 && total() >= data.settings.highDay ? 'High spending day' : ''), 'flag')),
     h('div', { class: 'side' }, h('span', {}, MONTHS[m - 1]), liveText(() => money(cached.expenses), '', 'strong'))),
     date !== today && h('button', { class: 'btn soft wide', onclick: () => { date = today; render(); } }, 'Go to today'),
+    !cloud.state().user && h('button', { class: 'btn soft wide', onclick: () => go('settings') }, 'Turn on cloud saving'),
     h('section', { class: 'card list' }, list),
     h('p', { class: 'note' }, 'Amounts are in PKR and save as you type. Leave a box empty if you spent nothing.'),
   ];
@@ -296,7 +321,8 @@ function settingsView() {
     !standalone && card('Put the app on your phone', installEvent
       ? h('button', { class: 'btn wide', onclick: async () => { installEvent.prompt(); await installEvent.userChoice; installEvent = null; render(); } }, 'Install app')
       : h('p', { class: 'note in' }, ios ? 'In Safari, tap the Share button, then “Add to Home Screen”. Do this before you enter data: the Home Screen app keeps its own separate records.' : 'In Chrome, tap the ⋮ menu, then “Add to Home screen” or “Install app”.')),
-    card('Backup', h('p', { class: 'note in' }, 'Your records are kept only on this device. If you lose the phone or clear the browser’s data, they are gone unless you have a backup. Save one to Google Drive or WhatsApp every week.'),
+    cloudCard(),
+    card('Backup', h('p', { class: 'note in' }, cloud.state().user ? 'Your records are also in the cloud. A backup file is an extra copy, useful if you delete something by mistake.' : 'Your records are kept only on this device. If you lose the phone or clear the browser’s data, they are gone unless you have a backup. Turn on cloud saving above, or save a backup every week.'),
       liveText(() => (st().lastBackup ? `Last backup: ${shortDate(st().lastBackup)} ${st().lastBackup.slice(0, 4)}` : 'Last backup: never'), 'hint', 'p'),
       h('button', { class: 'btn wide', onclick: backup }, 'Save a backup'),
       h('button', { class: 'btn soft wide', onclick: () => file.click() }, 'Restore from a backup'),
@@ -308,6 +334,38 @@ function settingsView() {
     card('Savings: monthly target', FUNDS.map((f) => field(nameOf(f), st().targets[f.id], group('targets', f.id)))),
     card('Rename categories', CATEGORIES.map(nameField)), card('Rename savings funds', FUNDS.map(nameField)),
   ];
+}
+
+function cloudCard() {
+  const s = cloud.state();
+  if (s.user && s.status !== 'signin') {
+    return card('Cloud saving is on', row('Account', h('span', { class: 'wrap' }, s.user)),
+      liveText(() => { const c = cloud.state(); return { busy: 'Saving to the cloud…', done: 'Everything is saved to the cloud.', offline: `Saved on this phone. It will go to the cloud by itself later. ${c.message}`, error: c.message, signin: c.message }[c.status] || ''; }, 'hint', 'p'),
+      h('button', { class: 'btn soft wide', onclick: () => cloud.sync() }, 'Update now'),
+      h('button', { class: 'btn soft wide', onclick: async (e) => { e.currentTarget.disabled = true; await cloud.signOut(); render(); toast('Signed out. Your records are still on this phone.'); } }, 'Sign out'));
+  }
+  const email = h('input', { class: 'text', type: 'email', name: 'email', autocomplete: 'username', placeholder: 'Email', 'aria-label': 'Email', required: true, value: s.user || null });
+  const pass = h('input', { class: 'text', type: 'password', name: 'password', autocomplete: 'current-password', placeholder: 'Password (6 or more characters)', 'aria-label': 'Password', required: true, minlength: '6' });
+  const msg = h('p', { class: 'hint', role: 'status' }, s.status === 'signin' ? s.message : '');
+  const attempt = async (job) => {
+    form.querySelectorAll('button').forEach((b) => { b.disabled = true; }); msg.textContent = 'Please wait…';
+    try { const text = await job(); if (text) msg.textContent = text; else render(); } catch (e) { msg.textContent = e.message; if (!e.code) console.error(e); }
+    form.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+  };
+  const enter = (fn) => attempt(async () => ((await fn(email.value.trim(), pass.value, mayReplace)) ? (toast('Cloud saving is on'), '') : 'Not signed in. Nothing was changed.'));
+  const form = h('form', { onsubmit: (e) => { e.preventDefault(); enter(cloud.signIn); } }, email, pass, msg,
+    h('button', { type: 'submit', class: 'btn wide' }, 'Sign in'),
+    h('button', { type: 'button', class: 'btn soft wide', onclick: () => { if (form.reportValidity()) enter(cloud.signUp); } }, 'Create a new account'),
+    h('button', { type: 'button', class: 'link', onclick: () => { if (email.reportValidity()) attempt(async () => { await cloud.resetPassword(email.value.trim()); return 'If this email has an account, a reset link is on its way.'; }); } }, 'Forgot password?'));
+  return card('Cloud saving', h('p', { class: 'note in' }, 'Sign in to save your records in your own Firebase database. They will be safe if you lose the phone, and the same on every phone or computer where you sign in.'), form);
+}
+/** Another account was used on this phone before. Resolves true only if the person agrees to replace its records. */
+function mayReplace() {
+  return new Promise((resolve) => {
+    let yes = false;
+    sheet('This is a different account', h('p', { class: 'hint' }, 'The records on this phone belong to another account. They will be removed from this phone and replaced with the records of the account you are signing in to.'), 'Replace', () => { yes = true; }, true);
+    $('#sheet').addEventListener('close', () => resolve(yes), { once: true });
+  });
 }
 
 /* ---------- backup ---------- */
@@ -322,14 +380,16 @@ async function share(name, text, type) {
 }
 async function backup() {
   const today = L.todayISO();
-  if (await share(`finance-backup-${today}.json`, JSON.stringify(L.makeBackup(data)), 'application/json')) { await setSetting({ lastBackup: today }); toast('Backup file created'); }
+  if (await share(`finance-backup-${today}.json`, JSON.stringify(L.makeBackup(data)), 'application/json')) {
+    data.settings = { ...data.settings, lastBackup: today }; await persist(DB.saveBackupDate(today)); refresh(); toast('Backup file created');
+  }
 }
 async function restore(file) {
   let b;
   try { b = L.readBackup(await file.text()); } catch (e) { toast(e.message, true); return; }
-  const text = `This backup has ${b.days.length} days and ${b.months.length} months. It will replace everything now in the app (${data.days.size} days and ${data.months.size} months). This cannot be undone.`;
+  const text = `This backup has ${b.days.length} days and ${b.months.length} months. It will replace everything now in the app (${data.days.size} days and ${data.months.size} months)${cloud.state().user ? ', on this phone and in the cloud' : ''}. This cannot be undone.`;
   sheet('Replace all records?', h('p', { class: 'hint' }, text), 'Replace', () => {
-    persist(DB.replaceAll(b)).then(async (ok) => { if (ok) { data = await DB.loadAll(); render(); toast('Backup restored'); } });
+    persist(DB.replaceAll(b)).then(async (ok) => { if (ok) { await reload(); toast('Backup restored'); } });
   }, true);
 }
 
@@ -351,6 +411,7 @@ async function start() {
   document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
   $('#gear').addEventListener('click', () => go('settings'));
   render();
+  cloud.start().then(() => { if (tab === 'day' || tab === 'settings') { redraw = true; redrawWhenFree(); } });
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch((e) => console.error(e));
 }
@@ -358,6 +419,9 @@ addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEven
 document.addEventListener('visibilitychange', () => {
   const now = L.todayISO(); // left open overnight: move on to the new day
   if (!document.hidden && data && now !== lastToday) { if (date === lastToday) date = now; lastToday = now; render(); }
+  if (data) cloud.sync(); // on leaving: send what is waiting; on coming back: fetch what is new
 });
-if (channel) channel.onmessage = async () => { if (!data) return; data = await DB.loadAll(); if (!$('#sheet').open) render(); };
+addEventListener('online', () => { if (data) cloud.sync(); });
+setInterval(() => { if (data && !document.hidden) cloud.sync(); }, 60000);
+if (channel) channel.onmessage = () => { if (data) reload(); };
 start();

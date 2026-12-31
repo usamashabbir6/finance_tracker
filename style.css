@@ -89,6 +89,9 @@ main > * { margin-bottom: 12px; }
 .field .amount { width: 136px; }
 .row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; font-size: 15px; }
 .row > :last-child { text-align: right; white-space: nowrap; }
+form .text { margin-bottom: 8px; }
+.btn:disabled { opacity: .6; }
+.wrap { overflow-wrap: anywhere; white-space: normal !important; }
 .row strong { font-variant-numeric: tabular-nums; }
 .row.sum { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 11px; font-weight: 600; }
 .row.small { font-size: 13px; color: var(--sub); padding: 0; flex-wrap: wrap; }
