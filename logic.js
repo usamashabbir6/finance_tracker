@@ -16,6 +16,22 @@ export const CATEGORIES = [
   { id: 'others', name: 'Others' },
 ];
 
+/* Categories the person adds get an id like "xm3k9a2b7q"; their names are kept in settings.names.
+   Removed categories are listed in settings.hidden, so amounts entered earlier still count. */
+const BUILT_IN = new Set(CATEGORIES.map((c) => c.id));
+export const isCustom = (id) => /^x[0-9a-z]{6,14}$/.test(id);
+export const isCategory = (id) => BUILT_IN.has(id) || isCustom(id);
+export const newCategoryId = (now = Date.now()) => 'x' + now.toString(36) + Math.random().toString(36).slice(2, 5).padEnd(3, '0');
+export const isHidden = (data, id) => !!data.settings.hidden?.[id];
+/** Every category: the built-in ones, then the added ones (oldest first), with Others last. */
+export function categories(data) {
+  const added = new Set(Object.keys(data.settings.names || {}).filter(isCustom));
+  for (const r of data.days.values()) for (const id in r.a) if (r.a[id] > 0 && isCustom(id)) added.add(id);
+  const list = [...added].sort().map((id) => ({ id, name: 'Unnamed category' }));
+  return [...CATEGORIES.slice(0, -1), ...list, CATEGORIES[CATEGORIES.length - 1]];
+}
+export const isUsed = (data, id) => [...data.days.values()].some((r) => r.a?.[id] > 0);
+
 export const FUNDS = [
   { id: 'general', name: 'General & Emergency Savings' },
   { id: 'clothing', name: "Wife's Clothing / Shopping Fund" },
@@ -37,7 +53,7 @@ export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', '
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export function defaultSettings() {
-  return { id: 'main', names: {}, budgets: {}, targets: {}, opening: {}, nearLimit: 80, highDay: 10000, lastBackup: '' };
+  return { id: 'main', names: {}, hidden: {}, budgets: {}, targets: {}, opening: {}, nearLimit: 80, highDay: 10000, lastBackup: '' };
 }
 
 /* ---------- dates (always local calendar dates, never UTC) ---------- */
@@ -84,7 +100,7 @@ export function compact(n) {
 
 /* ---------- totals ---------- */
 export function dayTotal(rec) {
-  return rec ? round2(CATEGORIES.reduce((s, c) => s + num(rec.a?.[c.id]), 0)) : 0;
+  return rec ? round2(Object.entries(rec.a || {}).reduce((s, [id, v]) => s + (isCategory(id) ? num(v) : 0), 0)) : 0;
 }
 
 /** data = { days: Map(date -> {d, a}), months: Map('YYYY-MM' -> {m, ...}), settings } */
@@ -96,7 +112,7 @@ export function monthSummary(data, key) {
   for (let d = 1; d <= n; d++) {
     const date = iso(y, m, d);
     const rec = data.days.get(date);
-    if (rec) for (const c of CATEGORIES) cats[c.id] = round2(cats[c.id] + num(rec.a?.[c.id]));
+    if (rec) for (const [id, v] of Object.entries(rec.a || {})) if (isCategory(id)) cats[id] = round2((cats[id] || 0) + num(v));
     daily.push({ date, total: dayTotal(rec) });
   }
   const expenses = round2(daily.reduce((s, x) => s + x.total, 0));
@@ -133,7 +149,8 @@ export function fundBalance(data, fundId, key) {
 export function yearSummary(data, y) {
   const months = MONTHS.map((_, i) => monthSummary(data, monthKey(y, i + 1)));
   const sum = (f) => round2(months.reduce((s, x) => s + x[f], 0));
-  const cats = Object.fromEntries(CATEGORIES.map((c) => [c.id, round2(months.reduce((s, x) => s + x.cats[c.id], 0))]));
+  const cats = {};
+  for (const x of months) for (const [id, v] of Object.entries(x.cats)) cats[id] = round2((cats[id] || 0) + v);
   const active = months.filter((x) => Math.abs(x.salary) + Math.abs(x.trading) + Math.abs(x.other) + x.expenses + x.saved > 0).length;
   const t = { salary: sum('salary'), trading: sum('trading'), other: sum('other'), income: sum('income'),
     expenses: sum('expenses'), saved: sum('saved'), withdrawn: sum('withdrawn'), remaining: sum('remaining') };
@@ -166,37 +183,40 @@ export function readBackup(text) {
     return v;
   };
   const pick = (o, ids) => Object.fromEntries(ids.filter((i) => o && o[i] !== undefined).map((i) => [i, amount(o[i])]));
-  const cids = CATEGORIES.map((c) => c.id), fids = FUNDS.map((f) => f.id);
+  const pickCats = (o) => pick(o, Object.keys(o || {}).filter(isCategory));
+  const fids = FUNDS.map((f) => f.id);
   const mids = [...INCOME_FIELDS.map((f) => f.id), ...fids.flatMap((f) => ['saved_' + f, 'out_' + f])];
   const days = j.days.map((r) => {
     if (!/^\d{4}-\d\d-\d\d$/.test(r?.d) || addDays(r.d, 0) !== r.d) throw new Error('This backup has a damaged date in it. Nothing was changed.');
-    return { d: r.d, a: pick(r.a, cids) };
+    return { d: r.d, a: pickCats(r.a) };
   });
   const months = j.months.map((r) => {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(r?.m)) throw new Error('This backup has a damaged month in it. Nothing was changed.');
     return { m: r.m, ...pick(r, mids) };
   });
   const s = j.settings || {}, base = defaultSettings();
-  const names = {};
-  for (const i of [...cids, ...fids]) if (typeof s.names?.[i] === 'string') names[i] = s.names[i].slice(0, 40);
-  const settings = { ...base, names, budgets: pick(s.budgets, cids), targets: pick(s.targets, fids), opening: pick(s.opening, fids),
+  const names = {}, hidden = {};
+  for (const [i, v] of Object.entries(s.names || {})) if ((isCategory(i) || fids.includes(i)) && typeof v === 'string') names[i] = v.slice(0, 40);
+  for (const [i, v] of Object.entries(s.hidden || {})) if (isCategory(i) && v) hidden[i] = 1;
+  const settings = { ...base, names, hidden, budgets: pickCats(s.budgets), targets: pick(s.targets, fids), opening: pick(s.opening, fids),
     nearLimit: s.nearLimit >= 10 && s.nearLimit <= 100 ? s.nearLimit : base.nearLimit,
     highDay: typeof s.highDay === 'number' && s.highDay >= 0 ? s.highDay : base.highDay,
     lastBackup: typeof j.exportedAt === 'string' ? j.exportedAt.slice(0, 10) : '' };
   return { days, months, settings };
 }
 
-/** Daily table for Excel: one row per date, one column per category. */
+/** Daily table for Excel: one row per date, one column per category (removed ones only if used that year). */
 export function toCSV(data, y, nameOf) {
   const q = (v) => {
     let s = String(v);
     if (/^[=+\-@]/.test(s)) s = "'" + s;
     return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
-  const rows = [['Date', 'Day', ...CATEGORIES.map((c) => nameOf(c)), 'Daily Total'].map(q).join(',')];
+  const { cats } = yearSummary(data, y), cols = categories(data).filter((c) => !isHidden(data, c.id) || cats[c.id] > 0);
+  const rows = [['Date', 'Day', ...cols.map((c) => nameOf(c)), 'Daily Total'].map(q).join(',')];
   for (let m = 1; m <= 12; m++) for (let d = 1; d <= daysInMonth(y, m); d++) {
     const date = iso(y, m, d), rec = data.days.get(date);
-    rows.push([date, WEEKDAYS[weekdayIndex(date)], ...CATEGORIES.map((c) => num(rec?.a?.[c.id]) || ''), dayTotal(rec)].join(','));
+    rows.push([date, WEEKDAYS[weekdayIndex(date)], ...cols.map((c) => num(rec?.a?.[c.id]) || ''), dayTotal(rec)].join(','));
   }
   return '\uFEFF' + rows.join('\r\n');
 }

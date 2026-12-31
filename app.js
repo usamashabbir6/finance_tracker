@@ -5,7 +5,7 @@ import { FIREBASE } from './config.js';
 
 const DB = openStore('pkr-finance-tracker');
 
-const { CATEGORIES, FUNDS, INCOME_FIELDS, MONTHS, WEEKDAYS, money, formatNumber } = L;
+const { FUNDS, INCOME_FIELDS, MONTHS, WEEKDAYS, money, formatNumber } = L;
 let data;
 let tab = 'day';
 let date = L.todayISO();
@@ -39,16 +39,19 @@ const ICONS = {
   shopping: 'M5 8h14l1 12H4L5 8zM9 8V7a3 3 0 016 0v1',
   snooker: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 15a3.500 3.500 0 100-7 3.500 3.500 0 000 7z',
   others: 'M5 12h.01M12 12h.01M19 12h.01',
+  custom: 'M4 4h8l8 8-8 8-8-8V4zM8 8h.01', remove: 'M6 6l12 12M18 6L6 18',
   left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7', plus: 'M12 5v14M5 12h14',
 };
 function icon(id) {
   const ns = 'http://www.w3.org/2000/svg';
   const s = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
   s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true');
-  p.setAttribute('d', ICONS[id]); s.append(p);
+  p.setAttribute('d', ICONS[id] || ICONS.custom); s.append(p);
   return s;
 }
 const nameOf = (item) => data.settings.names?.[item.id] || item.name;
+const shown = () => L.categories(data).filter((c) => !L.isHidden(data, c.id));
+const budgetOf = (id) => (L.isHidden(data, id) ? 0 : data.settings.budgets[id] || 0);
 const refresh = () => live.forEach((f) => f());
 const liveText = (fn, cls = '', tag = 'span') => {
   const e = h(tag, { class: cls });
@@ -211,14 +214,15 @@ function dayView() {
     return b;
   }));
   const total = () => L.dayTotal(data.days.get(date));
-  const list = CATEGORIES.map((c) => {
+  // A removed category still shows on days where it has an amount, so the list always adds up to the total.
+  const list = L.categories(data).filter((c) => !L.isHidden(data, c.id) || data.days.get(date)?.a?.[c.id] > 0).map((c) => {
     const input = amountInput(nameOf(c), data.days.get(date)?.a?.[c.id], (v) => setDay(date, c.id, v));
     const plus = h('button', { class: 'plus', 'aria-label': `Add more to ${nameOf(c)}`, onclick: () => addMore(c, input) }, icon('plus'));
     const f = () => { plus.hidden = !(data.days.get(date)?.a?.[c.id] > 0); }; live.push(f); f();
     return h('div', { class: 'cat' }, h('span', { class: 'ico' }, icon(c.id)),
       h('div', { class: 'catName', onclick: () => input.focus() }, h('span', {}, nameOf(c)),
         liveText(() => {
-          const spent = cached.cats[c.id], b = data.settings.budgets[c.id] || 0, s = L.budgetStatus(spent, b, data.settings.nearLimit);
+          const spent = cached.cats[c.id] || 0, b = budgetOf(c.id), s = L.budgetStatus(spent, b, data.settings.nearLimit);
           if (!spent && !b) return '';
           if (!b) return `${formatNumber(spent)} this month`;
           return [spent > b ? `Over by ${formatNumber(spent - b)}` : spent === b ? 'Budget used up' : `${s.id === 'near' ? 'Only ' : ''}${formatNumber(b - spent)} left`, 't-' + s.id];
@@ -231,17 +235,18 @@ function dayView() {
     h('div', { class: 'side' }, h('span', {}, MONTHS[m - 1]), liveText(() => money(cached.expenses), '', 'strong'))),
     date !== today && h('button', { class: 'btn soft wide', onclick: () => { date = today; render(); } }, 'Go to today'),
     !cloud.state().user && h('button', { class: 'btn soft wide', onclick: () => go('settings') }, 'Turn on cloud saving'),
-    h('section', { class: 'card list' }, list),
+    h('section', { class: 'card list' }, list.length ? list : h('p', { class: 'empty' }, 'No categories yet. Add one below.')),
+    h('div', { class: 'pair' }, h('button', { class: 'btn soft', onclick: addCategory }, '+ Add category'), h('button', { class: 'btn soft', onclick: () => go('cats') }, 'Edit categories')),
     h('p', { class: 'note' }, 'Amounts are in PKR and save as you type. Leave a box empty if you spent nothing.'),
   ];
 }
 
 function monthView() {
   const { y, m } = L.parts(date), key = L.monthKey(y, m), s = L.monthSummary(data, key), st = data.settings;
-  const budget = L.CATEGORIES.reduce((a, c) => a + (st.budgets[c.id] || 0), 0);
+  const budget = shown().reduce((a, c) => a + budgetOf(c.id), 0);
   const items = s.daily.map((x) => ({ total: x.total, label: shortDate(x.date), open: () => { date = x.date; go('day'); } }));
   const n = s.daily.length, ticks = Array.from({ length: n }, (_, i) => ([0, 7, 14, 21, 28].includes(i) ? String(i + 1) : ''));
-  const ranked = CATEGORIES.map((c) => ({ c, spent: s.cats[c.id], b: st.budgets[c.id] || 0 })).filter((x) => x.spent || x.b).sort((a, b) => b.spent - a.spent);
+  const ranked = L.categories(data).map((c) => ({ c, spent: s.cats[c.id] || 0, b: budgetOf(c.id) })).filter((x) => x.spent || x.b).sort((a, b) => b.spent - a.spent);
   const top = Math.max(...ranked.map((x) => x.spent), 1);
   return [
     monthHead(),
@@ -288,7 +293,7 @@ function yearView() {
   const open = (i) => () => { date = L.iso(y, i + 1, 1); go('month'); };
   const items = s.months.map((x, i) => ({ total: x.expenses, label: MONTHS[i], open: open(i) }));
   const cells = (x) => [x.salary, x.trading, x.other, x.income, x.expenses, x.saved, x.remaining].map((v) => h('td', { class: v < 0 ? 'bad' : '' }, v ? formatNumber(v) : '-'));
-  const cats = CATEGORIES.map((c) => ({ c, v: s.cats[c.id] })).filter((x) => x.v).sort((a, b) => b.v - a.v), top = cats[0]?.v || 1;
+  const cats = L.categories(data).map((c) => ({ c, v: s.cats[c.id] || 0 })).filter((x) => x.v).sort((a, b) => b.v - a.v), top = cats[0]?.v || 1;
   return [
     head(h('strong', {}, String(y)), h('span', {}, 'Year overview'), move(-1), move(1)),
     h('section', { class: 'hero' }, h('div', {}, h('span', {}, 'Total savings balance'), h('strong', { class: 'big' }, money(s.savings)), h('span', {}, `${money(s.saved)} added this year`))),
@@ -304,14 +309,56 @@ function yearView() {
   ];
 }
 
+/* ---------- categories ---------- */
+const nameField = (item) => h('label', { class: 'field grow' }, h('input', { class: 'text', type: 'text', maxlength: '40', value: nameOf(item), 'aria-label': `Name for ${nameOf(item)}`,
+  oninput: (e) => {
+    const n = { ...data.settings.names }, v = e.target.value.trim();
+    if (v && (v !== item.name || L.isCustom(item.id))) n[item.id] = v; else if (!L.isCustom(item.id)) delete n[item.id];
+    setSetting({ names: n });
+  },
+  onblur: (e) => { e.target.value = nameOf(item); } }));
+function hide(id, on) { const x = { ...data.settings.hidden }; if (on) x[id] = 1; else delete x[id]; setSetting({ hidden: x }); }
+function addCategory() {
+  const box = h('input', { class: 'text', type: 'text', maxlength: '40', autocomplete: 'off', placeholder: 'For example: School fees', 'aria-label': 'Category name' });
+  const msg = h('p', { class: 'hint', role: 'status' }, 'It will appear on every day, and in your month and year totals.');
+  sheet('New category', h('div', {}, box, msg), 'Add', () => {
+    const name = box.value.trim().replace(/\s+/g, ' ');
+    if (!name) { msg.textContent = 'Type a name first'; box.focus(); return false; }
+    const same = L.categories(data).filter((c) => nameOf(c).toLowerCase() === name.toLowerCase());
+    if (same.some((c) => !L.isHidden(data, c.id))) { msg.textContent = 'You already have this category'; box.focus(); return false; }
+    if (same.length) hide(same[0].id, false); // removed earlier: bring it back with its old amounts
+    else setSetting({ names: { ...data.settings.names, [L.newCategoryId()]: name } });
+    render(); toast(`${name} added`); return true;
+  });
+}
+function removeCategory(c) {
+  const name = nameOf(c), used = L.isUsed(data, c.id), erase = L.isCustom(c.id) && !used;
+  sheet(`Remove ${name}?`, h('p', { class: 'hint' }, used ? 'It will no longer be listed for new spending. Amounts you already entered stay in your totals, and you can bring it back at any time.'
+    : erase ? 'It has no amounts, so it will be deleted.' : 'It will no longer be listed. You can bring it back at any time.'), 'Remove', () => {
+    if (erase) {
+      const drop = (o) => { const x = { ...o }; delete x[c.id]; return x; };
+      setSetting({ names: drop(data.settings.names), budgets: drop(data.settings.budgets), hidden: drop(data.settings.hidden) });
+    } else hide(c.id, true);
+    render(); toast(`${name} removed`); return true;
+  }, true);
+}
+function catsView() {
+  const gone = L.categories(data).filter((c) => L.isHidden(data, c.id));
+  return [
+    h('div', { class: 'head' }, h('button', { class: 'round', 'aria-label': 'Back', onclick: () => go('day') }, icon('left')), h('div', { class: 'headText' }, h('strong', {}, 'Categories')), h('span', { class: 'round ghost' })),
+    h('button', { class: 'btn wide', onclick: addCategory }, '+ Add category'),
+    card('Your categories', h('p', { class: 'note in' }, 'Tap a name to change it. Tap × to remove a category.'), shown().map((c) => h('div', { class: 'catEdit' }, h('span', { class: 'ico' }, icon(c.id)), nameField(c),
+      h('button', { class: 'plus bad', 'aria-label': `Remove ${nameOf(c)}`, onclick: () => removeCategory(c) }, icon('remove'))))),
+    gone.length > 0 && card('Removed', gone.map((c) => h('div', { class: 'catEdit' }, h('span', { class: 'grow' }, nameOf(c)),
+      h('button', { class: 'link', 'aria-label': `Bring back ${nameOf(c)}`, onclick: () => { hide(c.id, false); render(); toast(`${nameOf(c)} is back`); } }, 'Bring back')))),
+  ];
+}
+
 let installEvent = null;
 function settingsView() {
   const st = () => data.settings;
   const group = (name, id) => (v) => { const g = { ...st()[name] }; if (v > 0) g[id] = v; else delete g[id]; setSetting({ [name]: g }); };
   const field = (label, value, fn, opts) => h('label', { class: 'field' }, h('span', {}, label), amountInput(label, value, fn, opts));
-  const nameField = (item) => h('label', { class: 'field' }, h('input', { class: 'text', type: 'text', maxlength: '40', value: nameOf(item), 'aria-label': `Name for ${item.name}`,
-    oninput: (e) => { const n = { ...st().names }, v = e.target.value.trim(); if (v && v !== item.name) n[item.id] = v; else delete n[item.id]; setSetting({ names: n }); },
-    onblur: (e) => { e.target.value = nameOf(item); } }));
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) restore(f); } });
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
@@ -327,12 +374,13 @@ function settingsView() {
       h('button', { class: 'btn wide', onclick: backup }, 'Save a backup'),
       h('button', { class: 'btn soft wide', onclick: () => file.click() }, 'Restore from a backup'),
       h('button', { class: 'btn soft wide', onclick: () => share(`daily-expenses-${y}.csv`, L.toCSV(data, y, nameOf), 'text/csv') }, `Export ${y} for Excel`), file),
-    card('Monthly budgets', CATEGORIES.map((c) => field(nameOf(c), st().budgets[c.id], group('budgets', c.id))),
-      row('Total', liveText(() => money(CATEGORIES.reduce((a, c) => a + (st().budgets[c.id] || 0), 0)), '', 'strong'), 'sum')),
+    card('Categories', h('p', { class: 'note in' }, 'Add your own, rename them, or remove the ones you do not use.'), h('button', { class: 'btn soft wide', onclick: () => go('cats') }, 'Edit categories')),
+    card('Monthly budgets', shown().map((c) => field(nameOf(c), st().budgets[c.id], group('budgets', c.id))),
+      row('Total', liveText(() => money(shown().reduce((a, c) => a + budgetOf(c.id), 0)), '', 'strong'), 'sum')),
     card('Alerts', field('Near-limit warning at (% of budget)', st().nearLimit, (v) => { if (v >= 10) setSetting({ nearLimit: v }); }, { max: 100 }), field('High spending day from', st().highDay, (v) => setSetting({ highDay: v }))),
     card('Savings: opening balance', FUNDS.map((f) => field(nameOf(f), st().opening[f.id], group('opening', f.id)))),
     card('Savings: monthly target', FUNDS.map((f) => field(nameOf(f), st().targets[f.id], group('targets', f.id)))),
-    card('Rename categories', CATEGORIES.map(nameField)), card('Rename savings funds', FUNDS.map(nameField)),
+    card('Rename savings funds', FUNDS.map(nameField)),
   ];
 }
 
@@ -394,7 +442,7 @@ async function restore(file) {
 }
 
 /* ---------- start ---------- */
-const VIEWS = { day: dayView, month: monthView, money: moneyView, year: yearView, settings: settingsView };
+const VIEWS = { day: dayView, month: monthView, money: moneyView, year: yearView, settings: settingsView, cats: catsView };
 function render() {
   live = [];
   $('#view').replaceChildren(...VIEWS[tab]().filter(Boolean));

@@ -19,6 +19,9 @@ const MESSAGES = {
   OPERATION_NOT_ALLOWED: 'Email sign-in is not turned on in Firebase.',
   TOO_MANY_ATTEMPTS_TRY_LATER: 'Too many tries. Wait a few minutes and try again.',
 };
+// How far this device has read. Use a new name whenever the app learns new fields: an older version skipped
+// them, so everything must be read once more.
+const CURSOR = 'cursor4';
 class CloudError extends Error { constructor(message, code) { super(message); this.code = code; } }
 
 const encode = (v) => (v === null ? { nullValue: null } : typeof v === 'string' ? { stringValue: v } : { doubleValue: v });
@@ -67,7 +70,7 @@ export function createSync({ store, config, fetch = (...a) => globalThis.fetch(.
   }
 
   async function pull(uid) {
-    const since = await store.get('cursor');
+    const since = await store.get(CURSOR);
     const query = { from: [{ collectionId: 'records' }] };
     // Look back two extra minutes so a slow upload from another phone is never missed.
     if (since) query.where = { fieldFilter: { field: { fieldPath: 'at' }, op: 'GREATER_THAN', value: { timestampValue: new Date(Date.parse(since) - 120000).toISOString() } } };
@@ -80,7 +83,7 @@ export function createSync({ store, config, fetch = (...a) => globalThis.fetch(.
     const known = docs.filter((d) => /^(d_\d{4}-\d\d-\d\d|m_\d{4}-\d\d|s_main)$/.test(d.id));
     const changed = known.length ? await store.merge(known) : 0;
     const last = rows.map((r) => r.document.fields?.at?.timestampValue).filter(Boolean).sort().pop();
-    if (last && (!since || last > since)) await store.set('cursor', last);
+    if (last && (!since || last > since)) await store.set(CURSOR, last);
     if (changed) await onData();
   }
   async function push(uid) {
@@ -122,11 +125,11 @@ export function createSync({ store, config, fetch = (...a) => globalThis.fetch(.
     const owner = await store.get('owner');
     if (owner && owner !== j.localId) {
       if (!(await mayReplace())) return false;
-      await store.wipe(); await store.set('cursor', null);
+      await store.wipe(); await store.set(CURSOR, null);
       await onData();
     }
     if (running) await running;
-    if (owner !== j.localId) { await store.set('cursor', null); await store.queueAll(); await store.set('owner', j.localId); }
+    if (owner !== j.localId) { await store.set(CURSOR, null); await store.queueAll(); await store.set('owner', j.localId); }
     session = { uid: j.localId, email: j.email, idToken: j.idToken, refreshToken: j.refreshToken, expires: Date.now() + Number(j.expiresIn) * 1000 };
     await store.set('session', session);
     await sync();

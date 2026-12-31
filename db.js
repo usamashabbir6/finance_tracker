@@ -1,10 +1,10 @@
 // The database on this device (IndexedDB). It works with or without internet.
 // Next to each amount it keeps the time it was last changed, so cloud sync can tell which copy is newer.
-import { defaultSettings, CATEGORIES, FUNDS, INCOME_FIELDS } from './logic.js';
+import { defaultSettings, isCategory, FUNDS, INCOME_FIELDS } from './logic.js';
 
-const cids = CATEGORIES.map((c) => c.id), fids = FUNDS.map((f) => f.id);
+const fids = FUNDS.map((f) => f.id), isFund = (i) => fids.includes(i);
 const MONTH_FIELDS = [...INCOME_FIELDS.map((f) => f.id), ...fids.flatMap((f) => ['saved_' + f, 'out_' + f])];
-const GROUPS = { names: [...cids, ...fids], budgets: cids, targets: fids, opening: fids };
+const GROUPS = { names: (i) => isCategory(i) || isFund(i), hidden: isCategory, budgets: isCategory, targets: isFund, opening: isFund };
 const PLAIN = ['nearLimit', 'highDay'];
 const amount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1e10;
 
@@ -12,10 +12,10 @@ const amount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v
    ids: d_2027-01-31 (a day), m_2027-01 (a month), s_main (settings). A removed field is null. */
 export function toFields(kind, r) {
   const out = {};
-  if (kind === 'd') for (const c of cids) if (r?.a?.[c] > 0) out[c] = r.a[c];
+  if (kind === 'd') for (const [c, v] of Object.entries(r?.a || {})) if (isCategory(c) && v > 0) out[c] = v;
   if (kind === 'm') for (const f of MONTH_FIELDS) if (r?.[f] > 0) out[f] = r[f];
   if (kind === 's') {
-    for (const [g, ids] of Object.entries(GROUPS)) for (const i of ids) if (r?.[g]?.[i]) out[`${g}_${i}`] = r[g][i];
+    for (const [g, known] of Object.entries(GROUPS)) for (const [i, v] of Object.entries(r?.[g] || {})) if (known(i) && v) out[`${g}_${i}`] = v;
     for (const p of PLAIN) if (r?.[p] !== undefined) out[p] = r[p];
   }
   return out;
@@ -29,14 +29,14 @@ function setField(kind, r, path, v) {
   else { const i = path.indexOf('_'), g = path.slice(0, i); r[g] = { ...r[g] }; put(r[g], path.slice(i + 1)); }
 }
 export function validField(id, path, v) {
-  if (/^d_\d{4}-\d\d-\d\d$/.test(id)) return cids.includes(path) && (v === null || amount(v));
+  if (/^d_\d{4}-\d\d-\d\d$/.test(id)) return isCategory(path) && (v === null || amount(v));
   if (/^m_\d{4}-\d\d$/.test(id)) return MONTH_FIELDS.includes(path) && (v === null || amount(v));
   if (id !== 's_main') return false;
   if (path === 'nearLimit') return v === null || (amount(v) && v >= 10 && v <= 100);
   if (path === 'highDay') return v === null || amount(v);
   const i = path.indexOf('_'), g = path.slice(0, i);
-  if (!Object.hasOwn(GROUPS, g) || !GROUPS[g].includes(path.slice(i + 1))) return false;
-  return v === null || (g === 'names' ? typeof v === 'string' && v.length <= 40 : amount(v));
+  if (!Object.hasOwn(GROUPS, g) || !GROUPS[g](path.slice(i + 1))) return false;
+  return v === null || (g === 'hidden' ? v === 1 : g === 'names' ? typeof v === 'string' && v.length <= 40 : amount(v));
 }
 const STORE = { d: 'days', m: 'months', s: 'settings' };
 const locate = (id) => ({ kind: id[0], store: STORE[id[0]], key: id.slice(2) });

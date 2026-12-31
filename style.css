@@ -87,6 +87,10 @@ main > * { margin-bottom: 12px; }
 .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; }
 .field > span { flex: 1; min-width: 0; font-size: 15px; }
 .field .amount { width: 136px; }
+.grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.catEdit { display: flex; align-items: center; gap: 10px; min-height: 54px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pair .btn { padding: 0 8px; }
 .row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; font-size: 15px; }
 .row > :last-child { text-align: right; white-space: nowrap; }
 form .text { margin-bottom: 8px; }
